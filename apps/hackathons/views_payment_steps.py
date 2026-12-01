@@ -125,6 +125,28 @@ class PayStepView(APIView):
         return DRFResponse(payment_steps.my_steps(hackathon, request.user), status=status.HTTP_201_CREATED)
 
 
+class MyStepDetailsView(APIView):
+    """PUT /api/hackathons/{slug}/payment-steps/{id}/details/ {member_details} - the leader updates the member details
+    (T-shirt, stay, the organizers' questions) until the payment is verified."""
+    permission_classes = [permissions.IsAuthenticated]
+
+    def put(self, request, slug, pk):
+        hackathon = _get_hackathon(request, slug)
+        payment_steps.save_my_details(hackathon, pk, request.user, request.data.get('member_details'))
+        return DRFResponse(payment_steps.my_steps(hackathon, request.user))
+
+
+class TeamStepDetailsView(APIView):
+    """PUT /api/hackathons/{slug}/payment-steps/{id}/teams/{team_id}/details/ {member_details} (teams) - an organizer
+    adds or corrects a team's member details at any time."""
+    permission_classes = [permissions.IsAuthenticated]
+
+    def put(self, request, slug, pk, team_id):
+        hackathon = _get_hackathon(request, slug)
+        payment_steps.save_team_details(hackathon, request.user, pk, team_id, request.data.get('member_details'))
+        return DRFResponse(payment_steps.queue(hackathon, request.user, pk))
+
+
 class StepPaymentActionView(APIView):
     """POST /api/hackathons/{slug}/step-payments/{id}/{verify|reject}/ (teams). Reject needs a reason the leader sees."""
     permission_classes = [permissions.IsAuthenticated]

@@ -63,7 +63,7 @@ class ExportBase(APITestCase):
         return round_obj
 
     def params_for(self, kind, round_obj):
-        if kind == 'step-payments':
+        if kind in ('step-payments', 'step-members'):
             return {'step': self.step.id}
         return {'round': round_obj.id} if kind == 'rounds' else {}
 
