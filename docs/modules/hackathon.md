@@ -364,6 +364,24 @@ A hackathon can have any number of payment steps, each tied to a round: the team
 - **Edge cases.** A ₹0 total asks nothing (no card, no lock on projects, no reminder). A team whose payment is still waiting stays in the queue even after it stops owing the step (unshortlisted, left, round unpublished or deleted; its row has `due: false`), so it can still be settled; a step cannot be switched off or deleted while payments wait (`PAYMENTS_WAITING`). The duplicate-reference flag ignores the team's own earlier payment. Reminder emails are sent as an inactive announcement, so nothing is left on the dashboard after the team pays.
 - **Locks.** While a payment is waiting or verified the team's members cannot change (invite, join, remove, leave: `TEAM_PAID_LOCKED`); organizers can still change them. A step with `required_for_projects` keeps project submission shut (`project_gate`) until its payment is verified.
 
+### Member details on a payment step (`payment_step_details.py`)
+
+A step can ask the leader about each member when paying, set in `PaymentStep.member_details` (sent with `POST|PATCH /payment-steps/{id}/`):
+
+- `tshirt: {enabled, required, sizes}`: a T-shirt size for everyone. The sizes default to XS to 3XL.
+- `accommodation: {enabled, required}`: asked only of members from **outside** the host college. If the answer is "Yes", the gender and arrival time are also required.
+- `questions: [{label, type, options, required, audience}]`: the organizers' own questions. Types are the same as the registration questions. `audience` is `all` or `outside`. Keys never collide with the preset keys.
+
+The config expands into one flat list, `member_questions`, which is returned on each step. Each entry has `key, label, type, options, required, audience` and, for a dependent question, `show_if: {key, equals}`.
+
+`Hackathon.host_college` is a college name. A member whose profile college differs from it is outside. When it is blank, everyone counts as outside, so nobody who may need a stay is skipped.
+
+Answers are stored in `StepTeamDetails(step, team, answers={"<user id>": {key: value}})`, one row per team:
+
+- **Leader.** The answers go in `member_details` on `POST /pay/`, and every required answer is enforced. The leader can update them with `PUT /payment-steps/{id}/details/` until the payment is verified (then `DETAILS_LOCKED`). `my-payment-steps` returns a `details` block for each step: `questions`, `members` with an `outside` flag, `answers`, `editable` and `complete`.
+- **Organizers (`teams`).** `PUT /payment-steps/{id}/teams/{team_id}/details/` adds or corrects any team's answers at any time, whether or not the team has paid. Values are still validated, but nothing is required.
+- **Planning.** `queue` includes each row's `details`, plus `summary.submitted` (waiting and verified payments) and `summary.verified`. Each summary counts every dropdown or yes/no answer, gives arrivals per hour and counts the incomplete teams. Export kind `step-members` (`?step=`) has one row per member, with an Outside College flag and a column per question.
+
 ## Rounds: kinds, targets and rule-based shortlisting
 
 - **Kind and target.** A round has a `kind` (General, Screening, Idea review, Project review, Pitch, Final) and an optional `shortlist_limit` (how many teams should go through). Shortlisting more than the target answers 409 `SHORTLIST_LIMIT` (with `limit` and `would_be`) until the caller repeats the request with `confirm_over_limit`.

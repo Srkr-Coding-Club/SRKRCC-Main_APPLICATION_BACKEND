@@ -46,11 +46,17 @@ def check_eligibility(hackathon: Hackathon, user, *, who: str = 'You') -> None:
 
 def clean_answers(hackathon: Hackathon, raw) -> dict:
     """Validate answers against the admin's questions; returns {key: value} for the known ones."""
-    questions = hackathon.registration_questions or []
+    return clean_question_answers(hackathon.registration_questions or [], raw)
+
+
+def clean_question_answers(questions: list[dict], raw, *, enforce_required: bool = True, who: str = '') -> dict:
+    """Validate answers against admin-defined questions ([{key, label, type, required, options}]); returns {key: value}
+    for the answered ones. ``who`` names the person in messages when one form holds several people's answers."""
     raw = raw if isinstance(raw, dict) else {}
     cleaned = {}
     for question in questions:
-        key, label, kind = question['key'], question['label'], question.get('type', 'text')
+        key, kind = question['key'], question.get('type', 'text')
+        label = f"{question['label']} ({who})" if who else question['label']
         value = raw.get(key)
         if kind == 'checkbox':
             value = bool(value)
@@ -59,9 +65,13 @@ def clean_answers(hackathon: Hackathon, raw) -> dict:
             value = str(value if value is not None else '').strip()
             empty = not value
         if empty:
-            if question.get('required'):
+            if enforce_required and question.get('required'):
                 raise HackathonError(f'Please answer: {label}', 'ANSWER_REQUIRED', field=key)
             continue
+        if kind == 'datetime':
+            from django.utils.dateparse import parse_datetime
+            if parse_datetime(value) is None:
+                raise HackathonError(f'"{label}" must be a date and time.', 'ANSWER_INVALID', field=key)
         if kind != 'checkbox' and len(value) > MAX_ANSWER_LENGTH:
             raise HackathonError(f'"{label}" is too long (max {MAX_ANSWER_LENGTH} characters).', 'ANSWER_TOO_LONG', field=key)
         if kind == 'select' and value not in question.get('options', []):

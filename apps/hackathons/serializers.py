@@ -43,7 +43,7 @@ class HackathonSerializer(serializers.ModelSerializer):
             'mode', 'venue', 'organizer_name', 'logo_image', 'tags', 'prizes', 'problem_domains',
             'registration_opens_at', 'registration_closes_at', 'min_team_size', 'max_team_size',
             'team_edits_locked', 'withdrawal_policy', 'withdrawal_deadline', 'allow_open_innovation', 'required_profile_fields', 'faq', 'is_registration_open',
-            'features', 'max_teams', 'max_participants', 'waitlist_enabled', 'eligibility', 'rules',
+            'features', 'max_teams', 'max_participants', 'waitlist_enabled', 'eligibility', 'host_college', 'rules',
             'require_rules_acceptance', 'registration_questions', 'problem_statements_reveal_at',
             'submission_opens_at', 'submission_deadline', 'idea_opens_at', 'idea_deadline', 'check_in_opens_at', 'check_in_closes_at', 'check_in_days', 'check_in_slots_per_day', 'idea_review_required',
             'payment_stage', 'payment_qr_id', 'idea_fee_amount', 'idea_payment_note', 'idea_template_url', 'idea_deck_required', 'idea_linkedin_required', 'idea_edits_enabled', 'idea_edits_until',
@@ -105,6 +105,9 @@ class HackathonSerializer(serializers.ModelSerializer):
 
     def validate_registration_questions(self, value):
         return config.clean_registration_questions(value)
+
+    def validate_host_college(self, value):
+        return ' '.join(str(value or '').split())
 
     def validate_certificate_config(self, value):
         return config.clean_certificate_config(value)
