@@ -122,6 +122,10 @@ class Hackathon(TimeStampedModel):
         default=dict, blank=True,
         help_text='Who may take part: {colleges: [], branches: [], years: []}. An empty list means no restriction.',
     )
+    host_college = models.CharField(
+        max_length=200, blank=True, default='',
+        help_text='The college hosting the event. Members of any other college are "outside" (asked about accommodation on payment steps).',
+    )
     rules = models.TextField(blank=True, help_text='Rules / code of conduct (Markdown).')
     require_rules_acceptance = models.BooleanField(default=False)
     registration_questions = models.JSONField(
@@ -1103,6 +1107,11 @@ class PaymentStep(TimeStampedModel):
     payment_note = models.TextField(blank=True, help_text='How to pay (UPI id, instructions...), shown to the teams that pay.')
     qr = models.ForeignKey('IdeaFile', on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
     required_for_projects = models.BooleanField(default=True, help_text='Project submission stays locked until this payment is verified.')
+    member_details = models.JSONField(
+        default=dict, blank=True,
+        help_text='What the leader tells about each member when paying: {tshirt: {enabled, required, sizes}, '
+                  'accommodation: {enabled, required}, questions: [{key, label, type, required, options, audience}]}.',
+    )
     is_active = models.BooleanField(default=True)
     order = models.PositiveIntegerField(default=0)
 
@@ -1111,6 +1120,18 @@ class PaymentStep(TimeStampedModel):
 
     def __str__(self):
         return f"{self.name} ({self.hackathon.slug})"
+
+
+class StepTeamDetails(TimeStampedModel):
+    """A team's answers to a payment step's member questions: the leader's while the payment isn't verified, an
+    organizer's at any time."""
+    step = models.ForeignKey(PaymentStep, on_delete=models.CASCADE, related_name='team_details')
+    team = models.ForeignKey(Team, on_delete=models.CASCADE, related_name='step_details')
+    answers = models.JSONField(default=dict, blank=True, help_text='{"<user id>": {"<question key>": value}} for each member.')
+    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['step', 'team'], name='uniq_step_team_details')]
 
 
 class StepPayment(TimeStampedModel):

@@ -225,6 +225,7 @@ def _recompute_status(team: Team) -> bool:
     team.status = new_status
     team.save(update_fields=['status', 'updated_at'])
     if new_status == TeamStatus.REGISTERED and not team.is_waitlisted:
+        RoundService.enter_first_round(team)
         team_emails.notify_team('team_registered', team)
         celebrate.team_registered(team)
         return True
@@ -1189,6 +1190,23 @@ class RoundService:
         )
 
     @staticmethod
+    def enter_first_round(team: Team) -> bool:
+        """
+        A team placed after the first round was created joins it, so its timeline doesn't read as if it was
+        left out. Only while that round is still running and its results aren't out.
+        """
+        from .models import RoundStatus
+
+        first = team.hackathon.rounds.order_by('order').first()
+        if first is None or first.results_published or effective_round_status(first) == RoundStatus.COMPLETED:
+            return False
+        _, created = RoundEntry.objects.get_or_create(round=first, team=team)
+        if created:
+            from .round_judging import RoundJudgingService
+            RoundJudgingService.on_entries_added(first)
+        return created
+
+    @staticmethod
     @transaction.atomic
     def populate_entries(round_obj: Round, actor=None) -> int:
         existing = set(round_obj.entries.values_list('team_id', flat=True))
@@ -1787,6 +1805,8 @@ class WaitlistService:
                 continue
             team.is_waitlisted = False
             team.save(update_fields=['is_waitlisted', 'updated_at'])
+            if team.status == TeamStatus.REGISTERED:
+                RoundService.enter_first_round(team)
             promoted.append(team)
             _audit(None, 'Promoted Team From Waitlist', team)
             celebrate.waitlist_promoted(team)

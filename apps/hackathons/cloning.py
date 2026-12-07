@@ -14,7 +14,7 @@ from .models import Hackathon, HackathonStage, HackathonStatus, JudgingCriterion
 COPIED_FIELDS = (
     'theme', 'description', 'prize_pool', 'banner_image', 'banner_crop', 'mode', 'venue', 'organizer_name', 'logo_image',
     'tags', 'prizes', 'problem_domains', 'min_team_size', 'max_team_size', 'allow_open_innovation', 'required_profile_fields',
-    'faq', 'team_email_config', 'features', 'max_teams', 'max_participants', 'waitlist_enabled', 'eligibility', 'rules',
+    'faq', 'team_email_config', 'features', 'max_teams', 'max_participants', 'waitlist_enabled', 'eligibility', 'host_college', 'rules',
     'require_rules_acceptance', 'registration_questions', 'show_leaderboard', 'mentors', 'judges', 'sponsors', 'contacts',
     'community_links', 'venue_map_url', 'is_flagship', 'idea_review_required', 'project_requires_approved_idea',
     'payment_stage', 'idea_fee_amount', 'idea_payment_note', 'idea_deck_required', 'idea_linkedin_required', 'idea_edits_enabled',

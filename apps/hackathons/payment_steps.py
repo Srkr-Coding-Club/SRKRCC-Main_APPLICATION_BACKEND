@@ -17,9 +17,10 @@ from apps.audit.utils import log_audit_event
 from apps.forms.models import UploadState
 
 from . import access, cohorts, idea_files
+from . import payment_step_details as details
 from .errors import HackathonError
 from .models import (
-    EntryStatus, Hackathon, IdeaFile, IdeaFileKind, PaymentStatus, PaymentStep, StepPayment, Team, TeamMember,
+    EntryStatus, Hackathon, IdeaFile, IdeaFileKind, PaymentStatus, PaymentStep, StepPayment, StepTeamDetails, Team, TeamMember,
     TeamPayment, TeamStatus, payment_key,
 )
 
@@ -149,6 +150,7 @@ def my_steps(hackathon: Hackathon, user) -> list[dict]:
     for payment in StepPayment.objects.filter(team=team, step__in=[s for s, _ in owed]).order_by('-created_at', '-id'):
         latest_by_step.setdefault(payment.step_id, payment)
     result = []
+    is_leader = team.leader_id == user.id
     for step, owes in owed:
         latest = latest_by_step.get(step.pk)
         open_now = latest if latest is not None and latest.status in OPEN_STATUSES else None
@@ -158,9 +160,16 @@ def my_steps(hackathon: Hackathon, user) -> list[dict]:
             'required_for_projects': step.required_for_projects,
             'fee_per_person': step.fee_per_person, 'affiliate_fee_per_person': step.affiliate_fee_per_person,
             'quote': owes, 'payment': _payment_for_team(latest),
-            'is_leader': team.leader_id == user.id, 'can_pay': team.leader_id == user.id and open_now is None,
+            'is_leader': is_leader, 'can_pay': is_leader and open_now is None,
+            'details': details.team_block(step, team, editable=is_leader and _leader_may_edit_details(latest))
+            if details.questions(step) else None,
         })
     return result
+
+
+def _leader_may_edit_details(latest: StepPayment | None) -> bool:
+    """The leader changes the member details until an organizer verifies the payment."""
+    return latest is None or latest.status != PaymentStatus.VERIFIED
 
 
 def _step(hackathon: Hackathon, step_id) -> PaymentStep:
@@ -231,6 +240,8 @@ def pay(hackathon: Hackathon, step_id, user, data: dict) -> StepPayment:
         )
     except Exception:  # noqa: BLE001 - missing, unknown, malformed or not finished uploading
         raise HackathonError('Upload the screenshot of your payment.', 'INVALID', field='payment_file_id')
+    if details.questions(step):
+        details.save(step, team, details.clean_team_answers(step, team, data.get('member_details'), enforce_required=True), user)
     owed = quote(step, team)
     try:
         with transaction.atomic():
@@ -251,6 +262,24 @@ def pay(hackathon: Hackathon, step_id, user, data: dict) -> StepPayment:
         hackathon, user,
     )
     return payment
+
+
+@transaction.atomic
+def save_my_details(hackathon: Hackathon, step_id, user, raw) -> None:
+    """The leader updates the member details on their own, until the payment is verified."""
+    from .services import _lock_team
+
+    step = _step(hackathon, step_id)
+    team = _lock_team(_leader_team(hackathon, step, user))
+    if not details.questions(step):
+        raise HackathonError('This payment step asks nothing about the members.', 'NO_QUESTIONS', status=404)
+    latest = step.payments.filter(team=team).order_by('-created_at', '-id').first()
+    if not _leader_may_edit_details(latest):
+        raise HackathonError('Your payment is verified, so only the organizers can change these details now.', 'DETAILS_LOCKED', status=409)
+    details.save(step, team, details.clean_team_answers(step, team, raw, enforce_required=True), user)
+    log_audit_event(actor=user, action='Updated Step Member Details', target_model='PaymentStep', target_id=step.pk,
+                    details={'hackathon': hackathon.slug, 'step': step.name, 'team': team.name})
+
 
 
 # --- organizers: the steps --------------------------------------------------------------------------------------
@@ -304,6 +333,8 @@ def _clean(hackathon: Hackathon, data: dict, *, partial: bool) -> dict:
     for key in ('required_for_projects', 'is_active'):
         if key in data:
             cleaned[key] = bool(data.get(key))
+    if 'member_details' in data:
+        cleaned['member_details'] = details.clean_config(data.get('member_details'))
     return cleaned
 
 
@@ -328,7 +359,7 @@ def _queue_teams(step: PaymentStep) -> tuple[list[Team], dict[int, StepPayment]]
     due_ids = set(eligible_teams(step).values_list('pk', flat=True))
     waiting_ids = set(step.payments.filter(status=PaymentStatus.PENDING).values_list('team_id', flat=True))
     teams = list(
-        Team.objects.filter(pk__in=due_ids | waiting_ids).select_related('leader').prefetch_related('memberships__user'),
+        Team.objects.filter(pk__in=due_ids | waiting_ids).select_related('leader', 'hackathon').prefetch_related('memberships__user__college'),
     )
     latest: dict[int, StepPayment] = {}
     for payment in step.payments.filter(team__in=teams).select_related('screenshot', 'reviewed_by').order_by('-created_at', '-id'):
@@ -355,6 +386,7 @@ def serialize_step(step: PaymentStep, counts: dict | None = None) -> dict:
         'fee_per_person': step.fee_per_person, 'affiliate_fee_per_person': step.affiliate_fee_per_person,
         'deadline': step.deadline, 'payment_note': step.payment_note, 'required_for_projects': step.required_for_projects,
         'is_active': step.is_active, 'order': step.order, 'qr': idea_files._serialize_hackathon_file(step.qr),
+        'member_details': step.member_details or {}, 'member_questions': details.questions(step),
         'counts': counts,
     }
 
@@ -470,12 +502,13 @@ def qr_link(hackathon: Hackathon, user, step_id) -> dict:
 
 # --- organizers: checking payments ------------------------------------------------------------------------------
 
-def _row(team: Team, step: PaymentStep, payment: StepPayment | None, *, due: bool, duplicates: set[str]) -> dict:
+def _row(team: Team, step: PaymentStep, payment: StepPayment | None, *, due: bool, duplicates: set[str], answers: dict | None) -> dict:
     leader = team.leader
     return {
         'team_id': team.id, 'team_name': team.name, 'leader_name': _name(leader), 'leader_email': leader.email if leader else '',
         'leader_phone': (getattr(leader, 'phone_number', '') or '') if leader else '',
         'quote': quote(step, team), 'due': due,
+        'details': None if answers is None else details.team_block(step, team, answers, editable=True),
         'payment': None if payment is None else {
             **_payment_for_team(payment), 'reason': payment.reason, 'screenshot': idea_files.serialize(payment.screenshot),
             'reviewed_by': _name(payment.reviewed_by) if payment.reviewed_by_id else None,
@@ -507,10 +540,47 @@ def queue(hackathon: Hackathon, user, step_id, *, check: bool = True) -> dict:
     teams, latest = _queue_teams(step)
     due_ids = set(eligible_teams(step).values_list('pk', flat=True))
     duplicates = _duplicate_keys(hackathon, list(latest.values()))
+    asks = bool(details.questions(step))
+    answers = _answers_by_team(step, teams) if asks else {}
     order = {PaymentStatus.PENDING: 0, None: 1, PaymentStatus.REJECTED: 2, PaymentStatus.VERIFIED: 3}
-    rows = [_row(team, step, latest.get(team.id), due=team.id in due_ids, duplicates=duplicates) for team in teams]
+    rows = [
+        _row(team, step, latest.get(team.id), due=team.id in due_ids, duplicates=duplicates,
+             answers=answers.get(team.id, {}) if asks else None)
+        for team in teams
+    ]
     rows.sort(key=lambda row: (order[row['payment']['status'] if row['payment'] else None], row['team_name'].lower()))
-    return {'step': serialize_step(step, _counts(teams, latest)), 'rows': rows}
+    return {'step': serialize_step(step, _counts(teams, latest)), 'rows': rows, 'summary': _details_summary(step, teams, latest, answers) if asks else None}
+
+
+def _answers_by_team(step: PaymentStep, teams: list[Team]) -> dict[int, dict]:
+    return dict(StepTeamDetails.objects.filter(step=step, team__in=teams).values_list('team_id', 'answers'))
+
+
+def _details_summary(step: PaymentStep, teams: list[Team], latest: dict[int, StepPayment], answers: dict[int, dict]) -> dict:
+    """The member details counted twice: over every team whose payment is in (waiting or verified), and over the
+    verified ones only, for ordering T-shirts and booking rooms."""
+    def with_status(*statuses):
+        return [team for team in teams if team.pk in latest and latest[team.pk].status in statuses]
+    return {
+        'submitted': details.summary(step, with_status(*OPEN_STATUSES), answers),
+        'verified': details.summary(step, with_status(PaymentStatus.VERIFIED), answers),
+    }
+
+
+@transaction.atomic
+def save_team_details(hackathon: Hackathon, user, step_id, team_id, raw) -> None:
+    """An organizer adds or corrects a team's member details at any time, paid or not; nothing is required."""
+    from .services import _lock_team
+
+    _require(hackathon, user, 'teams')
+    step = _step(hackathon, step_id)
+    team = hackathon.teams.filter(pk=team_id).first()
+    if team is None or not (eligible_teams(step).filter(pk=team.pk).exists() or step.payments.filter(team=team).exists()):
+        raise HackathonError('That team does not pay this step.', 'NOT_FOUND', status=404)
+    team = _lock_team(team)
+    details.save(step, team, details.clean_team_answers(step, team, raw, enforce_required=False), user)
+    log_audit_event(actor=user, action='Organizer Updated Step Member Details', target_model='PaymentStep', target_id=step.pk,
+                    details={'hackathon': hackathon.slug, 'step': step.name, 'team': team.name})
 
 
 def screenshot_link(hackathon: Hackathon, user, payment_id, *, inline: bool) -> dict:

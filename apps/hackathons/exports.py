@@ -406,10 +406,7 @@ def step_payment_rows(hackathon: Hackathon, params: QuerySlice) -> Iterable[Row]
     """Every team a payment step asks to pay, with its latest payment (``?step=<id>``)."""
     from . import payment_steps
 
-    step_id = params.get('step', '')
-    step = hackathon.payment_steps.filter(pk=step_id).first() if step_id.isdigit() else None
-    if step is None:
-        raise HackathonError('Choose which payment step to export.', 'STEP_REQUIRED', field='step')
+    step = _export_step(hackathon, params)
     for row in payment_steps.queue(hackathon, None, step.pk, check=False)['rows']:
         paid = row['payment'] or {}
         members = row['quote']['members']
@@ -419,6 +416,61 @@ def step_payment_rows(hackathon: Hackathon, params: QuerySlice) -> Iterable[Row]
             'status': paid.get('status', 'UNPAID'), 'amount_paid': paid.get('amount'), 'transaction_id': paid.get('transaction_id', ''),
             'submitted_at': paid.get('submitted_at'), 'reviewed_by': paid.get('reviewed_by') or '', 'reason': paid.get('reason', ''),
         }
+
+
+STEP_MEMBER_COLUMNS = [
+    _col('team', 'Team'), _col('payment_status', 'Payment Status'), _col('name', 'Name'), _col('email', 'Email', 'email'),
+    _col('phone', 'Phone'), _col('college', 'College'), _col('outside', 'Outside College', 'boolean'),
+]
+
+
+def _step_question_columns(hackathon: Hackathon) -> list[dict]:
+    """Every question the hackathon's payment steps ask, once each by key (normally there is one step)."""
+    from . import payment_step_details
+
+    seen: dict[str, dict] = {}
+    for step in hackathon.payment_steps.all():
+        for question in payment_step_details.questions(step):
+            seen.setdefault(question['key'], question)
+    return list(seen.values())
+
+
+def step_member_columns(hackathon: Hackathon) -> list[ColumnDefinition]:
+    return STEP_MEMBER_COLUMNS + [
+        _col(f"detail_{q['key']}", q['label'], 'boolean' if q['type'] == 'checkbox' else 'text') for q in _step_question_columns(hackathon)
+    ]
+
+
+def step_member_rows(hackathon: Hackathon, params: QuerySlice) -> Iterable[Row]:
+    """One row per member of every team a payment step asks to pay, with the member details (``?step=<id>``): the list
+    the T-shirt vendor and the hostel get."""
+    from . import payment_step_details, payment_steps
+
+    step = _export_step(hackathon, params)
+    keys = [q['key'] for q in _step_question_columns(hackathon)]
+    rows = payment_steps.queue(hackathon, None, step.pk, check=False)['rows']
+    teams = hackathon.teams.filter(pk__in=[row['team_id'] for row in rows]).prefetch_related(
+        Prefetch('memberships', queryset=TeamMember.objects.select_related('user', 'user__college').order_by('joined_at', 'pk')),
+    ).in_bulk()
+    for row in rows:
+        answers_by_member = (row['details'] or {}).get('answers') or {}
+        for membership in teams[row['team_id']].memberships.all():
+            user = membership.user
+            answers = answers_by_member.get(str(user.pk)) or {}
+            yield {
+                'team': row['team_name'], 'payment_status': (row['payment'] or {}).get('status', 'UNPAID'),
+                'name': _full_name(user), 'email': user.email, 'phone': user.phone_number or '', 'college': _college(user),
+                'outside': payment_step_details.is_outside(hackathon, user),
+                **{f'detail_{key}': answers.get(key, '') for key in keys},
+            }
+
+
+def _export_step(hackathon: Hackathon, params: QuerySlice):
+    step_id = params.get('step', '')
+    step = hackathon.payment_steps.filter(pk=step_id).first() if step_id.isdigit() else None
+    if step is None:
+        raise HackathonError('Choose which payment step to export.', 'STEP_REQUIRED', field='step')
+    return step
 
 
 @dataclass(frozen=True)
@@ -448,6 +500,7 @@ EXPORT_KINDS: dict[str, ExportKind] = {kind.key: kind for kind in (
     ExportKind('check-in-matrix', 'check-in-all-sessions', ('check_in',), check_in_matrix_columns, check_in_matrix_rows),
     ExportKind('payments', 'payments', ('teams',), _fixed(PAYMENT_EXPORT_COLUMNS), payment_rows),
     ExportKind('step-payments', 'step-payments', ('teams',), _fixed(STEP_PAYMENT_COLUMNS), step_payment_rows),
+    ExportKind('step-members', 'member-details', ('teams',), step_member_columns, step_member_rows),
     ExportKind('finder-seekers', 'unmatched-people', ('teams',), _fixed(UNMATCHED_COLUMNS), unmatched_rows),
     ExportKind('finder-teams', 'recruiting-teams', ('teams',), _fixed(RECRUITING_COLUMNS), recruiting_rows),
 )}
